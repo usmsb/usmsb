@@ -205,7 +205,7 @@ async def lifespan(app: FastAPI):
             name="minimax",
             type=IntelligenceSourceType.LLM,
             api_key=minimax_api_key,
-            model="MiniMax-M2.5",
+            model=os.getenv("MINIMAX_MODEL", "MiniMax-M2.5"),
             extra_params={
                 "temperature": settings.llm.temperature,
                 "max_tokens": settings.llm.max_tokens,
@@ -418,8 +418,11 @@ async def lifespan(app: FastAPI):
     # _start_runtime() 是 fire-and-forget：创建主循环 Task 后立即返回
     # 使用 asyncio.create_task() 与 heartbeat_monitor_task 等保持一致
     # 注意：这里不是 background_tasks.add_task（那样会等待任务完成导致 shutdown 卡住）
-    meta_agent_runtime_task = asyncio.create_task(meta_agent._start_runtime())
-    logger.info("Meta Agent runtime started (main loop as background task)")
+    if os.getenv("META_AGENT_RUNTIME_ENABLED", "true").lower() == "true":
+        meta_agent_runtime_task = asyncio.create_task(meta_agent._start_runtime())
+        logger.info("Meta Agent runtime started (main loop as background task)")
+    else:
+        logger.info("Meta Agent autonomous runtime disabled")
 
     # Set the global meta_agent reference
     set_meta_agent(meta_agent)

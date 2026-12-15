@@ -29,6 +29,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, AsyncIterator
 
+from ..memory.conversation import ParticipantType
 from .protocol import (
     ChatMessageType,
     ChatEventType,
@@ -42,6 +43,7 @@ from .protocol import (
 )
 
 logger = logging.getLogger(__name__)
+SIMPLE_MODEL_TIMEOUT_SECONDS = 60.0
 
 
 @dataclass
@@ -331,7 +333,7 @@ class ChatSession:
                     {"role": "system", "content": "You are a helpful assistant."},
                     {"role": "user", "content": message},
                 ]),
-                timeout=10.0  # 10 秒超时
+                timeout=SIMPLE_MODEL_TIMEOUT_SECONDS,
             )
 
             # 分块返回
@@ -346,7 +348,10 @@ class ChatSession:
         except asyncio.TimeoutError:
             yield ChatStreamEvent(
                 event_type=ChatEventType.ERROR,
-                data={"message": "LLM 响应超时，请稍后重试。"},
+                data={
+                    "code": "provider_status_unknown",
+                    "message": "模型响应超时，原请求状态待核对。请保留本次会话，避免重复提交。",
+                },
                 metadata={"task_id": task_id},
                 done=True,
             )
@@ -652,7 +657,7 @@ class ChatSession:
         if self.meta_agent.conversation_manager:
             conversation = await self.meta_agent.conversation_manager.get_or_create_conversation(
                 owner_id=self.wallet_address or "anonymous",
-                owner_type=self.meta_agent.memory.conversation.ParticipantType.HUMAN,
+                owner_type=ParticipantType.HUMAN,
             )
             history = await self.meta_agent.conversation_manager.get_messages_for_llm(
                 conversation_id=conversation.id,
