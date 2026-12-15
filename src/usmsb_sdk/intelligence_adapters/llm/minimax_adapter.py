@@ -81,11 +81,14 @@ class MiniMaxAdapter(ILLMAdapter):
         self.max_tokens = config.extra_params.get("max_tokens", self.DEFAULT_MAX_TOKENS)
         self.temperature = config.extra_params.get("temperature", self.DEFAULT_TEMPERATURE)
         self.base_url = config.extra_params.get("base_url", self.OPENAI_COMPAT_BASE_URL)
+        self.chat_path = os.getenv("MINIMAX_CHAT_PATH", "/text/chatcompletion_v2")
         self.reasoning_split = config.extra_params.get("reasoning_split")
         self.service_tier = config.extra_params.get("service_tier")
         self.embedding_api_key = config.extra_params.get(
             "embedding_api_key", os.getenv("MINIMAX_EMBEDDING_API_KEY")
-        ) or config.api_key  # fallback to main API key
+        )
+        if not self.embedding_api_key and self.base_url.rstrip("/") == self.OPENAI_COMPAT_BASE_URL:
+            self.embedding_api_key = config.api_key
 
         self._client: httpx.AsyncClient | None = None
         self._embedding_client: httpx.AsyncClient | None = None
@@ -113,15 +116,16 @@ class MiniMaxAdapter(ILLMAdapter):
             )
 
             # Create embedding client for MiniMax embedding API (uses separate key if configured)
-            self._embedding_client = httpx.AsyncClient(
-                base_url=self.EMBEDDING_BASE_URL,
-                headers={
-                    "Authorization": f"Bearer {self.embedding_api_key}",
-                    "Content-Type": "application/json",
-                },
-                timeout=httpx.Timeout(60.0, connect=10.0),
-                trust_env=False,  # 禁用环境变量代理，避免连接问题
-            )
+            if self.embedding_api_key:
+                self._embedding_client = httpx.AsyncClient(
+                    base_url=self.EMBEDDING_BASE_URL,
+                    headers={
+                        "Authorization": f"Bearer {self.embedding_api_key}",
+                        "Content-Type": "application/json",
+                    },
+                    timeout=httpx.Timeout(60.0, connect=10.0),
+                    trust_env=False,
+                )
 
             self.status = IntelligenceSourceStatus.READY
             logger.info(f"MiniMax adapter initialized with model {self.model} using Bearer auth")
@@ -260,7 +264,7 @@ class MiniMaxAdapter(ILLMAdapter):
         raw_response: dict[str, Any] | None = None
         http_status: int | None = None
         try:
-            response = await self._client.post("/text/chatcompletion_v2", json=payload)
+            response = await self._client.post(self.chat_path, json=payload)
             http_status = response.status_code
 
             logger.info("MiniMax status_code: %s", response.status_code)
@@ -268,11 +272,15 @@ class MiniMaxAdapter(ILLMAdapter):
             raw_response = response.json()
             response.raise_for_status()
 
-            base_resp = raw_response.get("base_resp", {})
-            if base_resp.get("status_code") != 0:
-                error_msg = base_resp.get("status_msg", "Unknown error")
+            base_resp = raw_response.get("base_resp")
+            if (base_resp is not None or self.chat_path == "/text/chatcompletion_v2") and (
+                base_resp or {}
+            ).get("status_code") != 0:
+                error_msg = (base_resp or {}).get("status_msg", "Unknown error")
                 logger.error(f"MiniMax API error: {error_msg}")
                 raise RuntimeError(f"MiniMax API error: {error_msg}")
+            if self.chat_path == "/chat/completions" and not isinstance(raw_response.get("choices"), list):
+                raise RuntimeError("Compatible chat endpoint returned no choices")
 
             self.invocation_recorder.completed(
                 attempt_id,

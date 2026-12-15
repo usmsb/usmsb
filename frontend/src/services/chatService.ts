@@ -482,7 +482,7 @@ export function useChatStreaming(options: UseChatStreamingOptions) {
         onTaskComplete?.()
         break
       case 'error':
-        onError?.(event.data?.error || 'Unknown error')
+        onError?.(event.data?.error || event.data?.message || 'Unknown error')
         break
     }
   }, [onTextDelta, onToolCall, onToolResult, onProgress, onPlanReady, onTaskComplete, onError])

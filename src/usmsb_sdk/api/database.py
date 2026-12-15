@@ -21,8 +21,8 @@ def _row_to_dict(cursor: sqlite3.Cursor, row) -> dict:
     """
     if row is None:
         return None
-    if isinstance(row, dict):
-        return row
+    if isinstance(row, (dict, sqlite3.Row)):
+        return dict(row)
     columns = [desc[0] for desc in cursor.description]
     return dict(zip(columns, row))
 
@@ -33,6 +33,33 @@ from typing import Any
 # Get project root (src/usmsb_sdk/api -> src/usmsb_sdk -> src)
 _project_root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(__file__))))
 DATABASE_PATH = os.path.join(_project_root, 'data', 'db', 'civilization.db')
+UNDEPLOYED_WALLET_ADDRESS = '0x0000000000000000000000000000000000000000'
+
+
+def _allow_undeployed_wallets(cursor):
+    """Migrate pre-deployment wallet records without inventing on-chain addresses."""
+    cursor.execute('PRAGMA table_info(agent_wallets)')
+    if not any(row['name'] == 'wallet_address' and row['notnull'] for row in cursor.fetchall()):
+        return
+    schema = cursor.execute("SELECT sql FROM sqlite_master WHERE name = 'agent_wallets'").fetchone()[0]
+    if 'wallet_address TEXT UNIQUE NOT NULL' not in schema:
+        raise RuntimeError('Unsupported legacy agent wallet schema')
+    indexes = cursor.execute("SELECT sql FROM sqlite_master WHERE tbl_name = 'agent_wallets' AND type = 'index' AND sql IS NOT NULL").fetchall()
+    cursor.execute('SAVEPOINT migrate_agent_wallet_address')
+    try:
+        cursor.execute('ALTER TABLE agent_wallets RENAME TO agent_wallets_legacy_address')
+        cursor.execute(schema.replace('wallet_address TEXT UNIQUE NOT NULL', 'wallet_address TEXT UNIQUE', 1))
+        cursor.execute('INSERT INTO agent_wallets SELECT * FROM agent_wallets_legacy_address')
+        cursor.execute('UPDATE agent_wallets SET wallet_address = NULL WHERE wallet_address = ? AND owner_id = ? AND registry_registered = 0',
+                       (UNDEPLOYED_WALLET_ADDRESS, 'pending'))
+        cursor.execute('DROP TABLE agent_wallets_legacy_address')
+        for index in indexes:
+            cursor.execute(index['sql'])
+    except Exception:
+        cursor.execute('ROLLBACK TO migrate_agent_wallet_address')
+        raise
+    finally:
+        cursor.execute('RELEASE migrate_agent_wallet_address')
 
 def get_db_path():
     """Get database path, create directory if not exists"""
@@ -437,7 +464,7 @@ def init_db():
                 id TEXT PRIMARY KEY,
                 agent_id TEXT UNIQUE NOT NULL,
                 owner_id TEXT NOT NULL,
-                wallet_address TEXT UNIQUE NOT NULL,
+                wallet_address TEXT UNIQUE,
                 agent_address TEXT NOT NULL,
                 vibe_balance REAL DEFAULT 0,
                 staked_amount REAL DEFAULT 0,
@@ -463,6 +490,8 @@ def init_db():
             cursor.execute("ALTER TABLE agent_wallets ADD COLUMN agent_private_key TEXT")
         except Exception:
             pass  # Column already exists
+
+        _allow_undeployed_wallets(cursor)
 
         # ==================== API Key Tables ====================
         # Agent API Keys table for secure API key storage
@@ -627,6 +656,19 @@ def create_agent(agent_data: dict[str, Any]) -> dict[str, Any]:
             'created_at': now,
             'updated_at': now,
         }
+
+
+def update_agent_profile(agent_id: str, updates: dict[str, Any]) -> str | None:
+    """Patch the public profile fields while preserving the existing agent record."""
+    fields = [name for name in ('name', 'description', 'capabilities') if name in updates]
+    values = [json.dumps(updates[name]) if name == 'capabilities' else updates[name] for name in fields]
+    assignments = ', '.join(f'{name} = ?' for name in fields)
+    with get_db() as conn:
+        if fields:
+            conn.execute(f'UPDATE agents SET {assignments}, updated_at = ? WHERE agent_id = ?',
+                         (*values, datetime.now().timestamp(), agent_id))
+        row = conn.execute('SELECT name FROM agents WHERE agent_id = ?', (agent_id,)).fetchone()
+    return row['name'] if row is not None else None
 
 
 def get_agent(agent_id: str) -> dict[str, Any] | None:
@@ -2071,7 +2113,7 @@ def update_agent_wallet_key(agent_id: str, agent_address: str, agent_private_key
                 f"aw_{agent_id}_{int(now * 1000)}",
                 agent_id,
                 "pending",  # owner_id
-                "0x0000000000000000000000000000000000000000",  # wallet_address (deployed later)
+                None,  # wallet_address is assigned after deployment
                 agent_address,
                 agent_private_key,
                 0, 0, 'none',  # vibe_balance, staked_amount, stake_status

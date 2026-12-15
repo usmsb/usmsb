@@ -13,6 +13,7 @@ All registrations use the unified agents table with full field support.
 """
 
 import json
+import logging
 import time
 import uuid
 from typing import Any
@@ -42,6 +43,7 @@ from usmsb_sdk.api.database import (
 from usmsb_sdk.api.database import (
     get_agent_binding_info,
     update_agent_heartbeat,
+    update_agent_profile as db_update_agent_profile,
     update_agent_stake,
 )
 from usmsb_sdk.api.database import (
@@ -259,7 +261,6 @@ async def register_agent_v2(request: SelfRegistrationRequest):
         except Exception as e:
             # Soul registration failed, but agent is still registered
             # Log the error but don't fail the registration
-            import logging
             logging.getLogger(__name__).warning(f"Soul registration failed for {agent_id}: {e}")
 
     # Deploy AgentWallet and register with AgentRegistry
@@ -846,42 +847,30 @@ async def update_agent_profile(
         - X-API-Key header
         - X-Agent-ID header
     """
-    agent_id = user.get('agent_id') or user.get('user_id')
+    agent_id = user.get('agent_id')
     if not agent_id:
         raise HTTPException(
-            status_code=401,
-            detail={"error": "Agent ID not found", "code": "UNAUTHORIZED"}
+            status_code=403,
+            detail={"error": "An agent identity is required", "code": "AGENT_REQUIRED"}
         )
 
-    # Build update data
-    update_data = {'agent_id': agent_id}
-    updated_fields = []
-
-    if request.name is not None:
-        update_data['name'] = request.name
-        updated_fields.append('name')
-    if request.description is not None:
-        update_data['description'] = request.description
-        updated_fields.append('description')
-    if request.capabilities is not None:
-        update_data['capabilities'] = request.capabilities
-        updated_fields.append('capabilities')
-
-    if not updated_fields:
+    update_data = request.model_dump(exclude_none=True)
+    if not update_data:
         raise HTTPException(
             status_code=400,
             detail={"error": "No fields to update", "code": "NO_UPDATES"}
         )
 
-    # Update in database
-    db_create_agent(update_data)  # Uses INSERT OR REPLACE
+    name = db_update_agent_profile(agent_id, update_data)
+    if name is None:
+        raise HTTPException(status_code=404, detail={"error": "Agent not found", "code": "AGENT_NOT_FOUND"})
 
     return {
         "success": True,
         "result": {
             "agent_id": agent_id,
-            "name": request.name or user.get('agent_name', ''),
-            "updated_fields": updated_fields
+            "name": name,
+            "updated_fields": list(update_data)
         }
     }
 

@@ -26,6 +26,7 @@ from .protocol import (
     ChatMessageType,
     ChatCommand,
     ChatSessionState,
+    ChatStreamEvent,
 )
 
 logger = logging.getLogger(__name__)
@@ -293,6 +294,14 @@ class ChatWebSocketHandler:
                     raise
                 except Exception as e:
                     logger.error(f"[WSHandler] broadcast_session_events error: {e}", exc_info=True)
+                    await self._session_manager._sse_manager.push_event(
+                        session_id,
+                        ChatStreamEvent(
+                            event_type=ChatMessageType.ERROR,
+                            data={"message": "会话处理已停止，请保留本次会话并查看已有结果。"},
+                            done=True,
+                        ),
+                    )
 
             task = asyncio.create_task(broadcast_with_error_handling())
             self._tasks[session_id] = task
